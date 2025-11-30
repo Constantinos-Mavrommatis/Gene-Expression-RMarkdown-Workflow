@@ -1,0 +1,371 @@
+---
+title: "RDS Class Assignment- A Custom Workflow"
+author: "Constantinos Mavrommatis"
+date: "`r Sys.Date()`"
+output: word_document
+---
+
+# Introduction
+
+The aim of this report is to examine the gene expression of specific genes from the overall data provided by Dr. Simon Tomlinson through the use of a custom workflow that is designed to process data and generate an RMarkdown report. Thus, the primary objective is to prepare the data and annotations for analysis and produce visual outputs that clearly present the results.
+
+## Methods
+
+### 2.1 Style Guidelines and Defencive coding Techinques
+
+To begin, the workflow for the report was built following the tidyverse style guidelines, and the correct format was verified using the lintr package. Furthermore, various techniques for appropriate defensive R coding were implemented to ensure robust, error-resistant code capable of handling unexpected data inputs.
+
+```{r Package-loading, echo=FALSE, message=FALSE}
+
+# Modified from https://stackoverflow.com/questions/4090169/elegant-way-to-check-for-missing-packages-and-install-them
+
+# Install and load necessary packages
+if (!require("pacman")) install.packages("pacman")
+pacman::p_load(pheatmap, ggplot2, tidyr, magrittr, lintr)
+```
+
+### 2.2 Data Loading
+
+The first step of the workflow is to load the necessary datasets, that is achieved through the use of a custom function that ensures that each file exists and is read correctly. Moreover, the use of `tryCatch` is implemented to handle any errors during file reading.
+
+```{r data-loading, echo=TRUE, results='hide', message=FALSE}
+# Function to load data with error handling
+loading_data <- function(file_name, read_function) {
+  if (!file.exists(file_name)) {
+    stop("File ", file_name, " does not exist")
+  }
+  data <- tryCatch(
+    read_function(file_name),
+    error = function(error) {
+      stop("Error reading ", file_name, ": ", error$message)
+    }
+  )
+  return(data)
+}
+
+# Load datasets
+data_all <- loading_data("data_all.csv", read.csv)
+gene_annotation <- loading_data("gene_annotation.csv", read.csv)
+gene_list <- loading_data("genelist_16.txt", read.delim2)
+sample_annotation <- loading_data("sample_annotation.csv", read.csv)
+```
+
+### 2.3 Data Checks and Preprocessing
+
+```{r column-name-adjustment, echo=FALSE, message=FALSE, results='hide'}
+# Function to change the "x" column to "Gene" if necessary
+column_name_check <- function(dataframe) {
+  if (grepl("x$", colnames(dataframe)[1], ignore.case = TRUE)) {
+    colnames(dataframe)[1] <- "Gene"
+    return(dataframe)
+  } else {
+    message("No column has changed")
+  }
+}
+
+# Applying the function to 'gene_list' and 'data_all'
+gene_list <- column_name_check(gene_list)
+data_all <- column_name_check(data_all)
+```
+
+The next step involves verifying the correctness of the required data to ensure a smooth workflow. We do not necessarily check everything, but only what is essential to prevent the code from breaking. Key points to highlight include verifying that all values in the main data set have positive expression levels, as negative values would be incompatible with the log transformation required in the data analysis.
+
+```{r expression-values-check, echo=TRUE, results='hide', message=FALSE}
+
+# Check if all expression values are positive in the main dataset
+if (all(data_all > 0)) {
+  message("All expression values are positive")
+} else {
+  stop("Not all expression values are positive")
+}
+```
+
+Additionally, we check for duplicates in the specified column. If duplicates are found, a message indicating their positions is displayed for the user to review, and the data is made unique by removing the duplicates.
+
+```{r duplicates-check, echo=TRUE, results='hide', message=FALSE}
+
+# Function to check and remove duplicates
+check_for_duplicates <- function(data_name, column_name) {
+  if (all(!duplicated(data_name[, column_name])) == FALSE) {
+    duplicate_position <- which(duplicated(data_name[, column_name]))
+    data_name_unique <- as.data.frame(
+      data_name[!duplicated(data_name[[column_name]]), , drop = FALSE]
+    )
+    message("Duplicates detected at position: ", duplicate_position)
+    return(data_name_unique)
+  } else {
+    message("No duplicates found in ", column_name)
+    return(data_name)
+  }
+}
+
+# Applying function to the datasets
+data_all <- check_for_duplicates(data_all, "Gene")
+gene_list <- check_for_duplicates(gene_list, "Gene")
+gene_annotation <- check_for_duplicates(gene_annotation, "Gene")
+sample_annotation <- check_for_duplicates(sample_annotation, "SampleName")
+```
+
+```{r Data-Annotation-check, echo=FALSE, results='hide', message=FALSE}
+
+# Check if all genes in gene_annotation are in data_all
+if (!all(gene_annotation$Gene %in% data_all$Gene) == TRUE) {
+  missing_genes <- setdiff(gene_annotation$Gene, data_all$Gene)
+  stop(
+    "The following genes are missing in gene_annotation: ",
+    paste(missing_genes, collapse = ", ")
+  )
+} else {
+  message("All genes in gene_annotation are present in data_all")
+}
+
+# Check if all samples in data_all are in sample_annotation
+if (all(colnames(data_all)[2:13] %in% sample_annotation$SampleName) == FALSE) {
+  missing_samples <- setdiff(
+    colnames(data_all)[2:13],
+    sample_annotation$SampleName
+  )
+  stop(
+    "The following samples are missing in sample_annotation: ",
+    past(missing_samples, collapse = ", ")
+  )
+} else {
+  message("All samples in data_all are present in sample_annotation")
+}
+```
+
+The final step to highlight is filtering the main dataset based on the gene list provided for the analysis and updating the row names to the corresponding long names of the genes, as specified in the annotation data frame.
+
+```{r data-filtering, echo=TRUE, results='hide', message=FALSE}
+
+# Filter data to only include genes in gene_list
+matched_genes <- match(gene_list$Gene, data_all$Gene)
+filtered_data <- data_all[data_all$Gene %in% matched_genes, ]
+
+# Assign row names based on LongName from gene_annotation
+rownames(filtered_data) <-
+  gene_annotation$LongName[gene_annotation$Gene %in% filtered_data$Gene]
+```
+
+### 2.4 Data Analysis
+
+Moving to the data analysis portion, the primary task is to transform the filtered data into a matrix, as the pheatmap package requires this data type. Subsequently, the values are log2-transformed, with 1 added to all values to handle any zeros, ensuring compatibility with the log2 transformation. Therefore, no errors are going to affect the heat map creation.
+
+```{r data-transformation, echo=TRUE}
+
+# Convert to matrix and log-transform
+expression_values <- as.matrix(filtered_data[, 2:13])
+data_log <- log2(expression_values + 1)
+```
+
+```{r annotation, echo=FALSE}
+
+# Prepare row annotations
+annotation_row_match <- gene_annotation[match(filtered_data$Gene,
+                                              gene_annotation$Gene),
+                                        c("LongName", "Type")]
+rownames(annotation_row_match) <- annotation_row_match$LongName
+annotation_row_match <- annotation_row_match[, "Type", drop = FALSE]
+
+# Prepare column annotations
+annotation_col_match <- sample_annotation[match(colnames(data_log),
+                                                sample_annotation$SampleName),
+                                          c("SampleName", "TreatmentGroup")]
+rownames(annotation_col_match) <- annotation_col_match$SampleName
+annotation_col_match <- annotation_col_match[, "TreatmentGroup", drop = FALSE]
+annotation_col_match$TreatmentGroup <-
+  as.factor(annotation_col_match$TreatmentGroup)
+
+# Find the quantiles for the legend
+quantiles <- quantile(data_log, probs = c(1, 0.5, 0))
+```
+
+Furthermore, another data manipulation step required to facilitate data visualization on plots is transforming the data into long format, essentially reorganizing it so each observation is a separate row with distinct columns for Gene, Type, Sample Name, Treatment Group, Long Name, and Value. As a result, it allows for showcasing a plethora of combinations.
+
+```{r Data-Long, echo=TRUE}
+
+# Merge filtered data with gene annotation
+data_combined <- merge(filtered_data,
+  gene_annotation[, c("Gene", "Type", "LongName")],
+  by = "Gene"
+)
+
+# Reshape data to long format
+data_long <- pivot_longer(
+  data = data_combined,
+  cols = -c(Gene, LongName, Type),
+  names_to = "SampleName",
+  values_to = "Value"
+)
+
+# Merge with sample annotation
+data_long_final <-
+  merge(data_long,
+    sample_annotation[, c("SampleName", "TreatmentGroup")],
+    by = "SampleName"
+  )
+
+# Log-transform the values
+data_long_final$Value <- log2(data_long_final$Value + 1)
+
+# Convert TreatmentGroup to factor
+data_long_final$TreatmentGroup <- as.factor(data_long_final$TreatmentGroup)
+```
+
+## Results
+
+### 3.1 Heatmap Visualization
+
+The heatmaps below depict the log2-transformed expression levels of the selected genes across various samples, including gene type annotations for each row and treatment group annotations corresponding to each sample. The color intensity indicates the expression levels of the genes, where red represents up-regulated genes and blue indicates down-regulated genes. The dendrograms illustrate hierarchical clustering, showing the arrangement of genes or samples based on their similarity.
+
+```{r heatmap-display, echo=FALSE, fig.width= 10, fig.height= 6, fig.cap="Figure 1: This heatmap is clustered based on both genes and samples", dpi= 300}
+
+# Generate heatmap with clustering on both rows and columns
+tryCatch(
+  {
+    pheatmap(data_log,
+      annotation_row = annotation_row_match,
+      annotation_col = annotation_col_match,
+      border_color = "gray30",
+      clustering_method = "complete",
+      clustering_distance_cols = "euclidean",
+      clustering_distance_rows = "euclidean",
+      legend_labels = c("High", "Medium", "Low"),
+      legend_breaks = quantiles,
+      annotation_colors = list(
+        TreatmentGroup =
+          c("1" = "green", "2" = "blue", "3" = "yellow", "4" = "red"),
+        Type = c("XA" = "green", "XB" = "orange", "XC" = "purple")
+      ),
+      main = "Heatmap with Samples And Genes Clustered ", angle_col = 0
+    )
+  },
+  error = function(error) {
+    message("Failed to generate heatmap with samples and genes clustered: ",
+            error$message)
+  }
+)
+```
+
+```{r heatmap-display2, echo=FALSE, fig.width= 10, fig.height= 6, fig.cap="Figure 2: This heatmap is clustered based on the genes", dpi= 300}
+
+# Generate heatmap with clustering on rows only
+tryCatch(
+  {
+    pheatmap(data_log,
+      annotation_row = annotation_row_match,
+      annotation_col = annotation_col_match,
+      border_color = "gray30",
+      clustering_method = "complete",
+      clustering_distance_cols = "euclidean",
+      clustering_distance_rows = "euclidean",
+      legend_labels = c("High", "Medium", "Low"),
+      legend_breaks = quantiles,
+      annotation_colors = list(
+        TreatmentGroup = c("1" = "green",
+                           "2" = "blue",
+                           "3" = "yellow",
+                           "4" = "red"),
+        Type = c("XA" = "green", "XB" = "orange", "XC" = "purple")
+      ),
+      main = "Heatmap with Only Genes Clustered", angle_col = 0,
+      cluster_cols = FALSE
+    )
+  },
+  error = function(error) {
+    message("Failed to generate heatmap with genes clustered only: ",
+            error$message)
+  }
+)
+```
+
+### 3.2 Scatter Plot of Gene Expression
+
+The Scatter Plot displays the log2 expression values of the selected genes, with the x-axis representing all the genes. The corresponding values are plotted using distinct shapes for each sample type and different colors for each treatment group. Additionally, a median line is included to facilitate visualization of the median difference between genes, with the primary purpose of the plot being to provide a general overview of the expression levels.
+
+```{r ScatterPlot-display, echo=FALSE, fig.width= 10, fig.height= 7, fig.cap= "Figure 3: Scatter plot of log2 expression values, showing genes on the x-axis, with shapes for sample types, colors for treatment groups, and a median line for comparison", dpi= 300}
+
+# Generate scatter plot of Gene Expressions
+tryCatch(
+  {
+    ggplot(data = data_long_final, aes(x = LongName, y = Value)) +
+      geom_point(aes(shape = Type, colour = TreatmentGroup), size = 1.5) +
+      stat_summary(
+        aes(group = 1, linetype = "Median"),
+        fun = median,
+        geom = "line",
+        colour = "blue"
+      ) +
+      theme_bw() +
+      labs(title = "Scatter Plot of Log2 Expression Values",
+           x = "Genes",
+           y = "Log2 Expression Value",
+           shape = "Sample Type",
+           colour = "Treatment Group",
+           linetype = "Median Line") +
+      theme(
+        plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+        axis.title = element_text(size = 12),
+        axis.text.x = element_text(angle = 90, vjust = 0.75, hjust = 1),
+        axis.text.y = element_text(size = 10),
+        legend.title = element_text(size = 11),
+        legend.text = element_text(size = 10)
+      )
+  },
+  error = function(error) {
+    message("Failed to generate scatter plot: ", error$message)
+  }
+)
+```
+
+### 3.3 Box Plots of Expression Differences by Treatment Groups
+
+These boxplots showcase the distribution of log2-transformed values across different treatment groups. They provide a visual summary of the central tendency (median) and variability, for each treatment group. Additionally, overlaid jittered data points offer a detailed view of the individual values within each group, enhancing the visualization by showing the density and spread of the data points in relation to the boxplots. This combined visualization is particularly effective for comparing expression patterns across treatment groups.
+
+```{r BoxPlot-display, echo=FALSE, fig.width= 9, fig.height= 4.5, fig.cap="Figure 4: Box plots of log2 expression values by treatment groups, showing median, variability, and overlaid jittered data points for individual values ", dpi= 300}
+
+# Generate box plot
+tryCatch(
+  {
+    boxplot(data_long_final$Value ~ data_long_final$TreatmentGroup,
+      data = data_long_final,
+      col = "lightgray",
+      xlab = "Treatment Groups",
+      ylab = "Log2(Values + 1)",
+      main = "Distribution of Log2 Transformed Values by Treatment Group",
+      outline = TRUE,
+      cex.lab = 1,
+      cex.axis = 1,
+      cex.main = 1.2
+    )
+
+    # Overlay with data points
+    stripchart(data_long_final$Value ~ data_long_final$TreatmentGroup,
+      data = data_long_final,
+      method = "jitter",
+      pch = 19,
+      col = seq_along(unique(data_long_final$TreatmentGroup)),
+      cex = 0.5,
+      vertical = TRUE,
+      add = TRUE
+    )
+  },
+  error = function(error) {
+    message("Failed to generate box plot: ", error$message)
+  }
+)
+```
+
+## Discussion
+
+### 4.1 Heatmap Interpretation
+
+Based on the heatmap, where both genes and samples are clustered together, we can identify which samples are more similar to each other by examining the dendrograms. The sample clustering reveals how treatments influence gene expression, allowing us to observe which genes are associated with specific treatment groups and whether they exhibit higher or lower expression levels. Additionally, it highlights which samples share similar expression patterns. The horizontal clustering of genes, groups together genes with similar values across all samples, showcasing shared behavior while also indicating the gene types they belong to. This comprehensive clustering provides insights into both sample and gene relationships.
+
+### 4.2 Scatter Plot Interpretation
+
+The variability in expression levels is apparent, with some genes exhibiting higher expression and others showing reduced expression, reflecting significant differences in gene activity across treatment groups and sample types. This variability highlights the heterogeneity in how genes respond to different treatments, with some genes being strongly upregulated or downregulated under specific conditions.
+
+### 4.3 Box plot Interpretation
+
+The box plots reveal that the distribution of log2-transformed values is relatively consistent across the four treatment groups, as evidenced by the similar median values. However, Group 2 shows slightly greater variability, as indicated by the wider box and a broader spread of data points, compared to the more tightly clustered distribution in Group 3. The jittered points provide insight into individual responses, with no extreme outliers observed in any group. These patterns suggest that while the treatment groups may generally affect expression levels similarly, differences in spread might indicate in how certain genes or samples respond differently between treatment groups.
