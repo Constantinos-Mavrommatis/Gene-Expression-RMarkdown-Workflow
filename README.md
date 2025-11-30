@@ -1,6 +1,6 @@
 # RDS Assignment — Gene Expression Analysis (R Markdown)
 
-This repository contains the **original R Markdown analysis** for my RDS class assignment. The project processes gene-expression data and produces a clear, reproducible report with **two heatmaps**, a **scatter plot**, and **box plots**—implemented with tidyverse tools and **defensive programming** (e.g., `tryCatch`, duplicate checks, positivity checks). The Report was awarded a grade of 80% (High Distinction)
+This repository contains the **original R Markdown analysis** for my RDS class assignment. The project processes gene-expression data and produces a clear, reproducible report with **two heatmaps**, a **scatter plot**, and **box plots** implemented with tidyverse tools and **defensive programming** (e.g., `tryCatch`, duplicate checks, positivity checks). The Report was awarded a grade of 80% (High Distinction)
 
 ---
 
